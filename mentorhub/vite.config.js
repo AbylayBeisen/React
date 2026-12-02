@@ -3,7 +3,7 @@ import react from "@vitejs/plugin-react";
 import path from "path";
 
 export default defineConfig({
-  base: "./",
+  base: "/React/mentorhub/",
   plugins: [react()],
   resolve: {
     dedupe: ["react", "react-dom"],
