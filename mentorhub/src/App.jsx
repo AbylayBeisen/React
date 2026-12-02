@@ -91,7 +91,7 @@ function AppContent() {
 
 export function App() {
   return (
-    <BrowserRouter basename={import.meta.env.BASE_URL}>
+    <BrowserRouter basename={"/React/mentorhub"}>
       <AuthProvider>
         <AppContent />
       </AuthProvider>
