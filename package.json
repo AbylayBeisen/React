@@ -10,11 +10,20 @@
     "build:task5": "cd task5 && npm run build",
     "build:task6": "cd task6 && npm run build",
     "build:task7": "cd task7 && npm run build",
-    "build": "rm -rf dist && mkdir -p dist && cp -r task1 dist/task1 && cp index.html dist/index.html && npm run build:task2 && npm run build:task3 && npm run build:carcatalog && cp -r carcatalog/dist dist/carcatalog && npm run build:task4 && cp -r task4/dist dist/task4 && npm run build:task5 && cp -r task5/dist dist/task5 && npm run build:task6 && cp -r task6/dist dist/task6 && npm run build:task7 && cp -r task7/dist dist/task7",
+    "build:task8": "cd task8 && npm run build",
+    "build:mentorhub": "cd mentorhub && npm run build",
+    "build:omnitrix": "cd omnitrix-lab && npm run build",
+    "build": "rm -rf dist && mkdir -p dist && cp -r task1 dist/task1 && cp index.html dist/index.html && npm run build:task2 && npm run build:task3 && npm run build:carcatalog && cp -r carcatalog/dist dist/carcatalog && npm run build:task4 && cp -r task4/dist dist/task4 && npm run build:task5 && cp -r task5/dist dist/task5 && npm run build:task6 && cp -r task6/dist dist/task6 && npm run build:task7 && cp -r task7/dist dist/task7 && npm run build:task8 && cp -r task8/dist dist/task8 && npm run build:mentorhub && cp -r mentorhub/dist dist/mentorhub && npm run build:omnitrix && cp -r omnitrix-lab/dist dist/omnitrix-lab",
     "predeploy": "npm run build",
     "deploy": "gh-pages -d dist"
   },
   "devDependencies": {
     "gh-pages": "^6.3.0"
+  },
+  "dependencies": {
+    "@reduxjs/toolkit": "^2.16.0",
+    "firebase": "^13.4.0",
+    "react-redux": "^9.3.1",
+    "react-router-dom": "^7.18.7"
   }
 }
