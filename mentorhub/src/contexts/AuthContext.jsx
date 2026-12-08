@@ -6,11 +6,22 @@ import {
   signOut,
   updateProfile
 } from "firebase/auth";
-import { auth, hasFirebaseConfig } from "../services/firebase";
-import { readStorage, writeStorage, removeStorage } from "../services/storageService";
+import { auth } from "../services/firebase";
 
 const AuthContext = createContext(null);
-const FALLBACK_AUTH_KEY = "fallback_auth_user";
+
+function mapFirebaseUser(firebaseUser, fallbackName = "") {
+  if (!firebaseUser) return null;
+  return {
+    uid: firebaseUser.uid,
+    email: firebaseUser.email,
+    displayName:
+      firebaseUser.displayName ||
+      fallbackName ||
+      firebaseUser.email?.split("@")[0] ||
+      "Member"
+  };
+}
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
@@ -18,23 +29,8 @@ export function AuthProvider({ children }) {
   const [authError, setAuthError] = useState(null);
 
   useEffect(() => {
-    if (!hasFirebaseConfig || !auth) {
-      const savedUser = readStorage(FALLBACK_AUTH_KEY, null);
-      setUser(savedUser);
-      setAuthLoading(false);
-      return undefined;
-    }
-
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
-      if (firebaseUser) {
-        setUser({
-          uid: firebaseUser.uid,
-          email: firebaseUser.email,
-          displayName: firebaseUser.displayName || firebaseUser.email?.split("@")[0] || "Member"
-        });
-      } else {
-        setUser(null);
-      }
+      setUser(mapFirebaseUser(firebaseUser));
       setAuthLoading(false);
     });
 
@@ -48,26 +44,12 @@ export function AuthProvider({ children }) {
       const cleanEmail = String(email || "").trim().toLowerCase();
       const cleanName = String(displayName || "").trim() || cleanEmail.split("@")[0];
 
-      if (!hasFirebaseConfig || !auth) {
-        const localUser = {
-          uid: `local-${cleanEmail}`,
-          email: cleanEmail,
-          displayName: cleanName
-        };
-        writeStorage(FALLBACK_AUTH_KEY, localUser);
-        setUser(localUser);
-        return localUser;
-      }
-
       const credential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
       if (cleanName) {
         await updateProfile(credential.user, { displayName: cleanName });
       }
-      const nextUser = {
-        uid: credential.user.uid,
-        email: credential.user.email,
-        displayName: cleanName
-      };
+
+      const nextUser = mapFirebaseUser(credential.user, cleanName);
       setUser(nextUser);
       return nextUser;
     } catch (error) {
@@ -84,24 +66,8 @@ export function AuthProvider({ children }) {
     setAuthLoading(true);
     try {
       const cleanEmail = String(email || "").trim().toLowerCase();
-
-      if (!hasFirebaseConfig || !auth) {
-        const localUser = {
-          uid: `local-${cleanEmail}`,
-          email: cleanEmail,
-          displayName: cleanEmail.split("@")[0]
-        };
-        writeStorage(FALLBACK_AUTH_KEY, localUser);
-        setUser(localUser);
-        return localUser;
-      }
-
       const credential = await signInWithEmailAndPassword(auth, cleanEmail, password);
-      const nextUser = {
-        uid: credential.user.uid,
-        email: credential.user.email,
-        displayName: credential.user.displayName || cleanEmail.split("@")[0]
-      };
+      const nextUser = mapFirebaseUser(credential.user);
       setUser(nextUser);
       return nextUser;
     } catch (error) {
@@ -115,13 +81,17 @@ export function AuthProvider({ children }) {
 
   const logout = useCallback(async () => {
     setAuthError(null);
-    if (!hasFirebaseConfig || !auth) {
-      removeStorage(FALLBACK_AUTH_KEY);
+    setAuthLoading(true);
+    try {
+      await signOut(auth);
       setUser(null);
-      return;
+    } catch (error) {
+      const message = error.message || "Failed to sign out";
+      setAuthError(message);
+      throw new Error(message);
+    } finally {
+      setAuthLoading(false);
     }
-    await signOut(auth);
-    setUser(null);
   }, []);
 
   const clearAuthError = useCallback(() => {

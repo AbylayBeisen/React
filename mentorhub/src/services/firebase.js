@@ -11,11 +11,16 @@ const firebaseConfig = {
   appId: import.meta.env.VITE_FIREBASE_APP_ID
 };
 
-export const hasFirebaseConfig = Object.values(firebaseConfig).every(
-  (value) => typeof value === "string" && value.trim().length > 0 && !value.startsWith("your_")
-);
+const missingKeys = Object.entries(firebaseConfig)
+  .filter(([, value]) => typeof value !== "string" || value.trim().length === 0)
+  .map(([key]) => key);
 
-const app = hasFirebaseConfig ? initializeApp(firebaseConfig) : null;
+if (missingKeys.length > 0) {
+  throw new Error(
+    `Missing Firebase environment variables: ${missingKeys.join(", ")}. Check .env.`
+  );
+}
 
-export const auth = app ? getAuth(app) : null;
-export const db = app ? getFirestore(app) : null;
+export const app = initializeApp(firebaseConfig);
+export const auth = getAuth(app);
+export const db = getFirestore(app);

@@ -1,18 +1,21 @@
-import { doc, getDoc, setDoc } from "firebase/firestore";
-import { db, hasFirebaseConfig } from "./firebase";
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  runTransaction,
+  setDoc,
+  updateDoc,
+  writeBatch
+} from "firebase/firestore";
+import { db } from "./firebase";
 import { createInitialMentors, createInitialRequests } from "./mentorsSeed";
-import { readStorage, writeStorage } from "./storageService";
 
-const MENTORS_KEY = "mentors_dataset";
-const REQUESTS_KEY = "mentorship_requests";
-const ASSIGNMENTS_KEY = "mentorship_assignments";
-const USER_DATA_KEY = "user_personalized_data";
-
-function wait(ms = 180) {
-  return new Promise((resolve) => {
-    window.setTimeout(resolve, ms);
-  });
-}
+const MENTORS_COLLECTION = "mentors";
+const REQUESTS_COLLECTION = "requests";
+const ASSIGNMENTS_COLLECTION = "assignments";
+const USERS_COLLECTION = "users";
 
 function deriveMentorStatus(activeMenteesCount, maxCapacity) {
   if (activeMenteesCount >= maxCapacity) {
@@ -24,49 +27,48 @@ function deriveMentorStatus(activeMenteesCount, maxCapacity) {
   return "Available";
 }
 
-function getStoredMentors() {
-  const existing = readStorage(MENTORS_KEY, null);
-  if (Array.isArray(existing) && existing.length >= 100) {
-    return existing;
+async function getOrSeedMentors() {
+  const colRef = collection(db, MENTORS_COLLECTION);
+  const snapshot = await getDocs(colRef);
+
+  if (!snapshot.empty) {
+    return snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
   }
+
   const seeded = createInitialMentors(110);
-  writeStorage(MENTORS_KEY, seeded);
-  return seeded;
-}
-
-function saveStoredMentors(mentors) {
-  writeStorage(MENTORS_KEY, mentors);
-  return mentors;
-}
-
-function getStoredRequests() {
-  const existing = readStorage(REQUESTS_KEY, null);
-  if (Array.isArray(existing)) {
-    return existing;
+  const batch = writeBatch(db);
+  for (const mentor of seeded) {
+    batch.set(doc(db, MENTORS_COLLECTION, mentor.id), mentor);
   }
-  const seeded = createInitialRequests();
-  writeStorage(REQUESTS_KEY, seeded);
+  await batch.commit();
   return seeded;
 }
 
-function saveStoredRequests(requests) {
-  writeStorage(REQUESTS_KEY, requests);
-  return requests;
+async function getOrSeedRequests() {
+  const colRef = collection(db, REQUESTS_COLLECTION);
+  const snapshot = await getDocs(colRef);
+
+  if (!snapshot.empty) {
+    return snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+  }
+
+  const seeded = createInitialRequests();
+  const batch = writeBatch(db);
+  for (const req of seeded) {
+    batch.set(doc(db, REQUESTS_COLLECTION, req.id), req);
+  }
+  await batch.commit();
+  return seeded;
 }
 
-function getStoredAssignments() {
-  const existing = readStorage(ASSIGNMENTS_KEY, null);
-  return Array.isArray(existing) ? existing : [];
-}
-
-function saveStoredAssignments(assignments) {
-  writeStorage(ASSIGNMENTS_KEY, assignments);
-  return assignments;
+async function getAssignmentsList() {
+  const colRef = collection(db, ASSIGNMENTS_COLLECTION);
+  const snapshot = await getDocs(colRef);
+  const list = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+  return list.sort((a, b) => String(b.assignedAt || "").localeCompare(String(a.assignedAt || "")));
 }
 
 export async function fetchMentorsListApi(params = {}) {
-  await wait(180);
-
   const {
     search = "",
     faculty = "ALL",
@@ -81,7 +83,7 @@ export async function fetchMentorsListApi(params = {}) {
     limit = 10
   } = params;
 
-  const allMentors = getStoredMentors();
+  const allMentors = await getOrSeedMentors();
   const normalizedSearch = String(search).trim().toLowerCase();
 
   const filtered = allMentors.filter((mentor) => {
@@ -102,7 +104,7 @@ export async function fetchMentorsListApi(params = {}) {
     }
     if (
       availableDay !== "ALL" &&
-      !mentor.availableDays.includes(availableDay)
+      !(Array.isArray(mentor.availableDays) && mentor.availableDays.includes(availableDay))
     ) {
       return false;
     }
@@ -113,7 +115,7 @@ export async function fetchMentorsListApi(params = {}) {
         mentor.faculty,
         mentor.role,
         mentor.bio,
-        ...mentor.skills
+        ...(mentor.skills || [])
       ]
         .join(" ")
         .toLowerCase();
@@ -130,7 +132,7 @@ export async function fetchMentorsListApi(params = {}) {
     const direction = sortOrder === "asc" ? 1 : -1;
 
     if (field === "fullName") {
-      return a.fullName.localeCompare(b.fullName) * direction;
+      return String(a.fullName || "").localeCompare(String(b.fullName || "")) * direction;
     }
     return ((a[field] ?? 0) - (b[field] ?? 0)) * direction;
   });
@@ -153,25 +155,27 @@ export async function fetchMentorsListApi(params = {}) {
 }
 
 export async function fetchMentorByIdApi(mentorId) {
-  await wait(160);
-  const mentors = getStoredMentors();
-  const found = mentors.find((item) => item.id === mentorId);
-  if (!found) {
+  const ref = doc(db, MENTORS_COLLECTION, mentorId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) {
     throw new Error(`Mentor with ID "${mentorId}" was not found`);
   }
-  return { ...found };
+  return { id: snap.id, ...snap.data() };
 }
 
 export async function fetchRequestsApi() {
-  await wait(150);
+  const [requests, assignments] = await Promise.all([
+    getOrSeedRequests(),
+    getAssignmentsList()
+  ]);
+
   return {
-    requests: getStoredRequests(),
-    assignments: getStoredAssignments()
+    requests,
+    assignments
   };
 }
 
 export async function createRequestApi(payload, user) {
-  await wait(170);
   const title = String(payload.title || "").trim();
   const topic = String(payload.topic || "").trim();
 
@@ -182,8 +186,9 @@ export async function createRequestApi(payload, user) {
     throw new Error("Topic description must be at least 4 characters long");
   }
 
+  const id = `req-${Date.now()}`;
   const newRequest = {
-    id: `req-${Date.now()}`,
+    id,
     title,
     topic,
     faculty: payload.faculty || "SITE",
@@ -199,22 +204,20 @@ export async function createRequestApi(payload, user) {
     createdAt: new Date().toISOString().slice(0, 10)
   };
 
-  const current = getStoredRequests();
-  const updated = [newRequest, ...current];
-  saveStoredRequests(updated);
+  await setDoc(doc(db, REQUESTS_COLLECTION, id), newRequest);
   return newRequest;
 }
 
 export async function updateRequestApi(requestId, updates) {
-  await wait(160);
-  const current = getStoredRequests();
-  const index = current.findIndex((item) => item.id === requestId);
-  if (index === -1) {
+  const ref = doc(db, REQUESTS_COLLECTION, requestId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) {
     throw new Error(`Request "${requestId}" was not found`);
   }
 
   const nextItem = {
-    ...current[index],
+    id: snap.id,
+    ...snap.data(),
     ...updates
   };
 
@@ -222,143 +225,138 @@ export async function updateRequestApi(requestId, updates) {
     throw new Error("Request title must be at least 3 characters long");
   }
 
-  const updated = [...current];
-  updated[index] = nextItem;
-  saveStoredRequests(updated);
+  const { id: _ignored, ...payloadToSave } = nextItem;
+  await updateDoc(ref, payloadToSave);
   return nextItem;
 }
 
 export async function deleteRequestApi(requestId) {
-  await wait(150);
-  const current = getStoredRequests();
-  const target = current.find((item) => item.id === requestId);
-  if (!target) {
+  const ref = doc(db, REQUESTS_COLLECTION, requestId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) {
     throw new Error(`Request "${requestId}" was not found`);
   }
 
-  const filtered = current.filter((item) => item.id !== requestId);
-  saveStoredRequests(filtered);
+  await deleteDoc(ref);
   return requestId;
 }
 
 export async function assignMentorToRequestApi({ requestId, mentorId, sessionDate }) {
-  await wait(200);
+  const reqRef = doc(db, REQUESTS_COLLECTION, requestId);
+  const mentorRef = doc(db, MENTORS_COLLECTION, mentorId);
+  const assignmentId = `asg-${Date.now()}`;
+  const asgRef = doc(db, ASSIGNMENTS_COLLECTION, assignmentId);
 
-  const requests = getStoredRequests();
-  const mentors = getStoredMentors();
-  const assignments = getStoredAssignments();
+  const { updatedRequest, updatedMentor, assignmentRecord } = await runTransaction(
+    db,
+    async (transaction) => {
+      const [reqSnap, mentorSnap] = await Promise.all([
+        transaction.get(reqRef),
+        transaction.get(mentorRef)
+      ]);
 
-  const reqIndex = requests.findIndex((r) => r.id === requestId);
-  if (reqIndex === -1) {
-    throw new Error("Selected mentorship request does not exist");
-  }
+      if (!reqSnap.exists()) {
+        throw new Error("Selected mentorship request does not exist");
+      }
+      if (!mentorSnap.exists()) {
+        throw new Error("Selected mentor does not exist");
+      }
 
-  const mentorIndex = mentors.findIndex((m) => m.id === mentorId);
-  if (mentorIndex === -1) {
-    throw new Error("Selected mentor does not exist");
-  }
+      const targetRequest = { id: reqSnap.id, ...reqSnap.data() };
+      const targetMentor = { id: mentorSnap.id, ...mentorSnap.data() };
 
-  const targetRequest = requests[reqIndex];
-  const targetMentor = mentors[mentorIndex];
+      const currentCount = targetMentor.activeMenteesCount || 0;
+      const maxCap = targetMentor.maxCapacity || 1;
 
-  if (targetMentor.activeMenteesCount >= targetMentor.maxCapacity) {
-    throw new Error(`${targetMentor.fullName} has already reached maximum mentee capacity`);
-  }
+      if (currentCount >= maxCap) {
+        throw new Error(`${targetMentor.fullName} has already reached maximum mentee capacity`);
+      }
 
-  const nextActiveCount = targetMentor.activeMenteesCount + 1;
-  const updatedMentor = {
-    ...targetMentor,
-    activeMenteesCount: nextActiveCount,
-    status: deriveMentorStatus(nextActiveCount, targetMentor.maxCapacity)
-  };
+      const nextActiveCount = currentCount + 1;
+      const nextMentor = {
+        ...targetMentor,
+        activeMenteesCount: nextActiveCount,
+        status: deriveMentorStatus(nextActiveCount, maxCap)
+      };
 
-  const updatedRequest = {
-    ...targetRequest,
-    status: "Assigned",
-    targetDate: sessionDate || targetRequest.targetDate,
-    assignedMentorId: updatedMentor.id,
-    assignedMentorName: updatedMentor.fullName
-  };
+      const nextRequest = {
+        ...targetRequest,
+        status: "Assigned",
+        targetDate: sessionDate || targetRequest.targetDate,
+        assignedMentorId: nextMentor.id,
+        assignedMentorName: nextMentor.fullName
+      };
 
-  const assignmentRecord = {
-    id: `asg-${Date.now()}`,
-    requestId: updatedRequest.id,
-    requestTitle: updatedRequest.title,
-    mentorId: updatedMentor.id,
-    mentorName: updatedMentor.fullName,
-    faculty: updatedRequest.faculty,
-    sessionDate: updatedRequest.targetDate,
-    assignedAt: new Date().toISOString()
-  };
+      const nextAssignment = {
+        id: assignmentId,
+        requestId: nextRequest.id,
+        requestTitle: nextRequest.title,
+        mentorId: nextMentor.id,
+        mentorName: nextMentor.fullName,
+        faculty: nextRequest.faculty,
+        sessionDate: nextRequest.targetDate,
+        assignedAt: new Date().toISOString()
+      };
 
-  const nextMentors = [...mentors];
-  nextMentors[mentorIndex] = updatedMentor;
+      const { id: _rId, ...reqData } = nextRequest;
+      const { id: _mId, ...mentorData } = nextMentor;
 
-  const nextRequests = [...requests];
-  nextRequests[reqIndex] = updatedRequest;
+      transaction.update(reqRef, reqData);
+      transaction.update(mentorRef, mentorData);
+      transaction.set(asgRef, nextAssignment);
 
-  const nextAssignments = [assignmentRecord, ...assignments];
+      return {
+        updatedRequest: nextRequest,
+        updatedMentor: nextMentor,
+        assignmentRecord: nextAssignment
+      };
+    }
+  );
 
-  saveStoredMentors(nextMentors);
-  saveStoredRequests(nextRequests);
-  saveStoredAssignments(nextAssignments);
+  const allMentors = await getOrSeedMentors();
 
   return {
     request: updatedRequest,
     mentor: updatedMentor,
-    allMentors: nextMentors,
+    allMentors,
     assignment: assignmentRecord
   };
 }
 
 export async function loadUserPersonalizedDataApi(userId) {
-  await wait(120);
   const fallback = {
     favoriteMentorIds: [],
     role: "Mentor / Mentee"
   };
 
   if (!userId) {
-    return readStorage(`${USER_DATA_KEY}_guest`, fallback);
+    return fallback;
   }
 
-  if (hasFirebaseConfig && db) {
-    try {
-      const ref = doc(db, "users", userId);
-      const snap = await getDoc(ref);
-      if (snap.exists()) {
-        const data = snap.data();
-        const normalized = {
-          favoriteMentorIds: Array.isArray(data.favoriteMentorIds) ? data.favoriteMentorIds : [],
-          role: data.role || "Mentor / Mentee"
-        };
-        writeStorage(`${USER_DATA_KEY}_${userId}`, normalized);
-        return normalized;
-      }
-    } catch {
-    }
+  const ref = doc(db, USERS_COLLECTION, userId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) {
+    return fallback;
   }
 
-  return readStorage(`${USER_DATA_KEY}_${userId}`, fallback);
+  const data = snap.data();
+  return {
+    favoriteMentorIds: Array.isArray(data.favoriteMentorIds) ? data.favoriteMentorIds : [],
+    role: data.role || "Mentor / Mentee"
+  };
 }
 
 export async function saveUserPersonalizedDataApi(userId, payload) {
-  await wait(120);
   const normalized = {
     favoriteMentorIds: Array.isArray(payload.favoriteMentorIds) ? payload.favoriteMentorIds : [],
     role: payload.role || "Mentor / Mentee"
   };
 
-  const storageKey = userId ? `${USER_DATA_KEY}_${userId}` : `${USER_DATA_KEY}_guest`;
-  writeStorage(storageKey, normalized);
-
-  if (userId && hasFirebaseConfig && db) {
-    try {
-      const ref = doc(db, "users", userId);
-      await setDoc(ref, normalized, { merge: true });
-    } catch {
-    }
+  if (!userId) {
+    return normalized;
   }
 
+  const ref = doc(db, USERS_COLLECTION, userId);
+  await setDoc(ref, normalized, { merge: true });
   return normalized;
 }
